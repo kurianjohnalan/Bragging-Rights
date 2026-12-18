@@ -31,101 +31,18 @@ const store={get(k){try{return localStorage.getItem(k)}catch(e){return null}},se
 function toast(t){const e=$('toast');e.textContent=t;e.style.display='block';clearTimeout(toast.t);toast.t=setTimeout(()=>e.style.display='none',2800)}
 const SP={NFL:'NFL',NBA:'NBA',CFB:'College football'};
 
-/* ---------- ESPN feed ---------- */
-const FEED={NFL:'football/nfl',NBA:'basketball/nba',CFB:'football/college-football'};
-const API='https://site.api.espn.com/apis/site/v2/sports/';
-const num=x=>{if(x==null||x==='')return null;if(/even/i.test(x))return 100;const n=parseFloat(String(x).replace(/^[ou]/i,''));return isNaN(n)?null:n};
-function parseOdds(o,homeAbbr){
-  if(!o) return {};
-  const c=x=>(x&&(x.close||x.open))||{};
-  const ps=o.pointSpread||{},ml=o.moneyline||{},tt=o.total||{};
-  let spread=num(c(ps.home).line);
-  if(spread==null&&o.details){const d=String(o.details);if(/even|pk/i.test(d))spread=0;else{const m=d.match(/^(\S+)\s+([-+]?\d+(\.\d+)?)/);if(m){const v=Math.abs(+m[2]);spread=m[1]===homeAbbr?-v:v}}}
-  return {spread,sOH:num(c(ps.home).odds)||-110,sOA:num(c(ps.away).odds)||-110,
-    mlH:num(c(ml.home).odds)??num(o.homeTeamOdds&&o.homeTeamOdds.moneyLine),mlA:num(c(ml.away).odds)??num(o.awayTeamOdds&&o.awayTeamOdds.moneyLine),
-    total:num(c(tt.over).line)??num(o.overUnder),oO:num(c(tt.over).odds)||-110,oU:num(c(tt.under).odds)||-110};
-}
-const half=v=>Math.floor(v)+0.5;
-function makeProps(sport,comp){
-  const out=[];
-  for(const t of comp.competitors||[]){
-    const rec=(t.records||[]).find(r=>r.type==='total'||r.name==='overall')||(t.records||[])[0];
-    const gp=rec?String(rec.summary||'').split('-').reduce((a,b)=>a+(+b||0),0):0;
-    for(const L of t.leaders||[]){
-      const top=(L.leaders||[])[0];if(!top||!top.athlete)continue;
-      const n=String(L.name||'');let key,label,pg;
-      if(sport==='NBA'){
-        if(n.startsWith('points')){key='points';label='Points'}else if(n.startsWith('rebounds')){key='rebounds';label='Rebounds'}else if(n.startsWith('assists')){key='assists';label='Assists'}else continue;
-        pg=+top.value;
-      }else{
-        if(n.startsWith('passing')){key='passingYards';label='Pass yds'}else if(n.startsWith('rushing')){key='rushingYards';label='Rush yds'}else if(n.startsWith('receiving')){key='receivingYards';label='Rec yds'}else continue;
-        if(!gp)continue;pg=+top.value/gp;if(pg<15)continue;
-      }
-      if(!(pg>0))continue;
-      out.push({id:top.athlete.id+':'+key,aid:String(top.athlete.id),name:top.athlete.displayName||top.athlete.shortName,key,label,line:half(pg),team:t.team&&t.team.abbreviation});
-    }
-  }
-  return out;
-}
-function parseEvent(sport,ev){
-  const c=(ev.competitions||[])[0];if(!c)return null;
-  const h=c.competitors.find(x=>x.homeAway==='home'),a=c.competitors.find(x=>x.homeAway==='away');if(!h||!a)return null;
-  const st=(c.status||ev.status||{}).type||{};
-  const tm=x=>({name:x.team.shortDisplayName||x.team.displayName,abbr:x.team.abbreviation,score:x.score});
-  const g={id:sport+':'+ev.id,eid:String(ev.id),sport,start:ev.date,state:st.state,final:!!st.completed,detail:st.shortDetail||'',home:tm(h),away:tm(a),note:(c.notes&&c.notes[0]&&c.notes[0].headline)||'',...parseOdds((c.odds||[])[0],h.team.abbreviation)};
-  g.props=g.state==='pre'?makeProps(sport,c):[];
-  if(g.final)S.results[g.eid]=S.results[g.eid]&&S.results[g.eid].stats?S.results[g.eid]:{final:true,hs:+g.home.score||0,as:+g.away.score||0};
-  return g;
-}
-async function getJSON(u){const r=await fetch(u);if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}
+/* ---------- live data (refreshed every ~10 min by GitHub Actions from ESPN) ---------- */
+async function getJSON(u){const r=await fetch(u+(u.includes('?')?'&':'?')+'t='+Math.floor(Date.now()/60000),{cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);return r.json()}
 async function loadBoard(){
-  const now=new Date(),from=ymdOf(addDays(now,-1));
-  const jobs=[['NFL',`${API}${FEED.NFL}/scoreboard?dates=${from}-${ymdOf(addDays(now,8))}&limit=100`],
-              ['NBA',`${API}${FEED.NBA}/scoreboard?dates=${from}-${ymdOf(addDays(now,2))}&limit=100`],
-              ['CFB',`${API}${FEED.CFB}/scoreboard?dates=${from}-${ymdOf(addDays(now,8))}&groups=80&limit=200`]];
-  const res=await Promise.allSettled(jobs.map(([,u])=>getJSON(u)));
-  const games=[];let ok=0;
-  res.forEach((r,i)=>{if(r.status!=='fulfilled')return;ok++;for(const ev of r.value.events||[]){const g=parseEvent(jobs[i][0],ev);if(g)games.push(g)}});
-  if(ok){S.games=games;S.boardLoaded=true;S.boardErr=false}else S.boardErr=true;
-  renderView();renderSlip();refreshResults();
+  try{const j=await getJSON('data/board.json');S.games=j.games||[];S.boardLoaded=true;S.boardErr=false;S.updated=j.updated}
+  catch(e){if(!S.boardLoaded)S.boardErr=true}
+  await refreshResults(true);
+  renderView();renderSlip();
 }
-
-/* ---------- results for grading ---------- */
-try{S.results=JSON.parse(store.get('br-results')||'{}')}catch(e){S.results={}}
-const fetching={};
-function parseSummary(j){
-  const c=j.header&&j.header.competitions&&j.header.competitions[0];if(!c)return null;
-  const st=(c.status||{}).type||{};
-  const h=c.competitors.find(x=>x.homeAway==='home'),a=c.competitors.find(x=>x.homeAway==='away');
-  const r={final:!!st.completed,hs:+(h&&h.score)||0,as:+(a&&a.score)||0,stats:{}};
-  for(const team of (j.boxscore&&j.boxscore.players)||[])for(const cat of team.statistics||[]){
-    const keys=cat.keys||[];
-    for(const at of cat.athletes||[]){
-      const id=at.athlete&&String(at.athlete.id);if(!id||at.didNotPlay||!(at.stats||[]).length)continue;
-      const o=r.stats[id]||(r.stats[id]={});
-      keys.forEach((k,i)=>{const v=parseFloat(at.stats[i]);if(!isNaN(v)&&!(k in o))o[k]=v});
-    }
-  }
-  return r;
-}
-async function refreshResults(){
-  const need=new Map();
-  for(const b of S.bets)for(const l of b.legs){
-    const r=S.results[l.eid];
-    if(Date.parse(l.start)>Date.now())continue;
-    if(r&&r.final&&(l.type!=='prop'||r.stats))continue;
-    need.set(l.eid,l.sport);
-  }
-  let changed=false;
-  await Promise.all([...need].map(async([eid,sport])=>{
-    if(fetching[eid]&&Date.now()-fetching[eid]<55000)return;fetching[eid]=Date.now();
-    try{const r=parseSummary(await getJSON(`${API}${FEED[sport]}/summary?event=${eid}`));if(r){S.results[eid]=r;changed=true}}catch(e){}
-  }));
-  if(changed){
-    const keep={};for(const[k,v]of Object.entries(S.results))if(v.final&&v.stats)keep[k]=v;
-    store.set('br-results',JSON.stringify(keep));
-    renderView();renderSlip();
-  }
+async function refreshResults(quiet){
+  try{const j=await getJSON('data/results.json');S.results=j.results||{}}catch(e){}
+  for(const g of S.games)if(g.final&&!S.results[g.eid])S.results[g.eid]={final:true,hs:+g.home.score||0,as:+g.away.score||0};
+  if(!quiet){renderView();renderSlip()}
 }
 
 /* ---------- grading ---------- */
@@ -245,7 +162,7 @@ function gameCard(g){
 }
 function viewBoard(){
   const chips=['ALL','NFL','NBA','CFB'].map(s=>`<button class="chip" data-sport="${s}" aria-pressed="${S.sport===s}">${s==='ALL'?'All':SP[s]}</button>`).join('');
-  if(!S.boardLoaded)return `<div class="chips">${chips}</div><div class="empty">${S.boardErr?'Couldn\u2019t reach the live sports feed. Retrying\u2026':'Loading live games and lines\u2026'}</div>`;
+  if(!S.boardLoaded)return `<div class="chips">${chips}</div><div class="empty">${S.boardErr?'Games are loading for the first time. Check back in a few minutes.':'Loading live games and lines\u2026'}</div>`;
   const gs=S.games.filter(g=>S.sport==='ALL'||g.sport===S.sport).filter(g=>!g.final||Date.now()-Date.parse(g.start)<30*36e5).sort((a,b)=>(a.final-b.final)||Date.parse(a.start)-Date.parse(b.start));
   if(!gs.length)return `<div class="chips">${chips}</div><div class="empty">No games in the next few days.</div>`;
   let out='',last='';
@@ -333,7 +250,7 @@ function openLeague(id){
   S.unsub.push(db.doc('leagues/'+id).onSnapshot(s=>{if(s.exists){S.league={...s.data(),id};S.leagueNames[id]=S.league.name;if(S.tab==='join'&&!S.pendingJoin)S.tab='board'}renderView();renderSlip()},err));
   S.unsub.push(db.collection('members').where('leagueId','==',id).onSnapshot(s=>{S.members=s.docs.map(d=>d.data());renderView();renderSlip()},err));
   S.unsub.push(db.collection('chat').where('leagueId','==',id).onSnapshot(s=>{S.chat=s.docs.map(d=>d.data());if(S.tab==='chat')renderMsgs()},err));
-  S.unsub.push(db.collection('bets').where('leagueId','==',id).onSnapshot(s=>{S.bets=s.docs.map(d=>({...d.data(),id:d.id}));renderView();renderSlip();refreshResults()},err));
+  S.unsub.push(db.collection('bets').where('leagueId','==',id).onSnapshot(s=>{S.bets=s.docs.map(d=>({...d.data(),id:d.id}));renderView();renderSlip()},err));
 }
 function err(e){console.log('db error',e);toast('Connection problem: '+(e&&e.message||e))}
 function clearJoin(){S.pendingJoin='';S.inviteName='';store.del('br-join');if(location.search)history.replaceState(null,'',location.pathname+location.hash)}
@@ -363,7 +280,7 @@ function start(){
   },err);
 }
 function boot(){
-  loadBoard();setInterval(loadBoard,120000);setInterval(refreshResults,60000);
+  loadBoard();setInterval(loadBoard,120000);
   const C=window.BR_CONFIG||{},F=C.firebase||{};
   if(!F.apiKey||/PASTE/.test(F.apiKey)){$('view').innerHTML='<div class="panel hero"><h2>Almost there</h2><p>Paste your Firebase settings into <b>config.js</b>, then reload.</p></div>';$('bank').innerHTML='<div><small>Setup needed</small><div class="num">Bragging Rights</div></div>';return}
   const app=initializeApp(F);S.auth=getAuth(app);S.db=mkdb(getFirestore(app));
