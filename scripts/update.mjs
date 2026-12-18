@@ -13,7 +13,7 @@ const half = v => Math.floor(v) + 0.5;
 
 async function getJSON(u) {
   for (let i = 0; i < 3; i++) {
-    try { const r = await fetch(u, { headers: { 'User-Agent': 'Mozilla/5.0' } }); if (r.ok) return await r.json(); } catch (e) {}
+    try { const r = await fetch(u, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36', 'Accept': 'application/json' } }); if (r.ok) return await r.json(); console.log('HTTP', r.status, u); } catch (e) { console.log('ERR', e.message, u); }
     await new Promise(r => setTimeout(r, 1500));
   }
   throw new Error('fetch failed ' + u);
@@ -101,9 +101,16 @@ const jobs = [
   ['CFB', `${API}${FEED.CFB}/scoreboard?dates=${from}-${ymd(addDays(now, 8))}&groups=80&limit=300`]
 ];
 const games = [];
+const seen = new Set();
+const addEvents = (sport, j) => { for (const ev of j.events || []) { if (seen.has(sport + ev.id)) continue; seen.add(sport + ev.id); const g = parseEvent(sport, ev); if (g) games.push(g); } };
 for (const [sport, url] of jobs) {
-  try { const j = await getJSON(url); for (const ev of j.events || []) { const g = parseEvent(sport, ev); if (g) games.push(g); } }
-  catch (e) { console.log(sport, e.message); }
+  try { addEvents(sport, await getJSON(url)); continue; } catch (e) { console.log(sport, 'range failed, trying day by day'); }
+  const days = sport === 'NBA' ? 5 : 11;
+  for (let i = 0; i < days; i++) {
+    const d = ymd(addDays(now, i - 3));
+    try { addEvents(sport, await getJSON(`${API}${FEED[sport]}/scoreboard?dates=${d}${sport === 'CFB' ? '&groups=80' : ''}`)); } catch (e) {}
+  }
+  if (!games.some(g => g.sport === sport)) { try { addEvents(sport, await getJSON(`${API}${FEED[sport]}/scoreboard`)); } catch (e) {} }
 }
 if (!games.length) { console.log('No games fetched; leaving files unchanged.'); process.exit(0); }
 
