@@ -56,7 +56,7 @@ function makeProps(sport, comp) {
         else if (n.startsWith('rushing')) { key = 'rushingYards'; label = 'Rush yds'; }
         else if (n.startsWith('receiving')) { key = 'receivingYards'; label = 'Rec yds'; }
         else continue;
-        if (!gp) continue; pg = +top.value / gp; if (pg < 15) continue;
+        if (!gp) continue; pg = +top.value / gp; if (pg < (key === 'passingYards' ? 150 : 35)) continue; // skip backups / part-time players
       }
       if (!(pg > 0)) continue;
       out.push({ id: top.athlete.id + ':' + key, aid: String(top.athlete.id), name: top.athlete.displayName || top.athlete.shortName, key, label, line: half(pg), team: t.team && t.team.abbreviation });
