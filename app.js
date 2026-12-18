@@ -158,19 +158,44 @@ function parseSummary(j,sport){
   const st=(c.status||{}).type||{};
   const h=c.competitors.find(x=>x.homeAway==='home'),a=c.competitors.find(x=>x.homeAway==='away');
   const r={final:!!st.completed,state:st.state,hs:+(h&&h.score)||0,as:+(a&&a.score)||0,stats:{},wp:(j.winprobability||[]).map(x=>x.homeWinPercentage),full:true,teams:[],sport};
-  for(const team of (j.boxscore&&j.boxscore.players)||[])for(const cat of team.statistics||[]){
+  r.cands=[];
+  for(const team of (j.boxscore&&j.boxscore.players)||[]){const abbr=team.team&&team.team.abbreviation;for(const cat of team.statistics||[]){
     const keys=cat.keys||[];
     for(const at of cat.athletes||[]){const id=at.athlete&&String(at.athlete.id);if(!id||at.didNotPlay||!(at.stats||[]).length)continue;
-      const o=r.stats[id]||(r.stats[id]={});keys.forEach((k,i)=>{const v=parseFloat(at.stats[i]);if(!isNaN(v)&&!(k in o))o[k]=v})}
-  }
+      const o=r.stats[id]||(r.stats[id]={});keys.forEach((k,i)=>{const v=parseFloat(at.stats[i]);if(!isNaN(v)&&!(k in o))o[k]=v});
+      r.cands.push({aid:id,name:at.athlete.displayName||at.athlete.shortName,team:abbr,cat:cat.name||'',o})}
+  }}
   for(const t of (j.boxscore&&j.boxscore.teams)||[])r.teams.push({side:t.homeAway,stats:(t.statistics||[]).map(s=>[s.label||s.name,s.displayValue])});
   return r;
 }
-const sumAt={};
+const sumAt={},derived={};
+async function deriveProps(g){
+  if(derived[g.eid])return;derived[g.eid]=1;
+  const sm=S.sum[g.eid];if(!sm||!sm.cands)return;
+  const want=[],seen=new Set(),add=(c,key,label)=>{const k=c.aid+key;if(!seen.has(k)){seen.add(k);want.push({...c,key,label})}};
+  const teams=[...new Set(sm.cands.map(c=>c.team))];
+  for(const t of teams){const cs=sm.cands.filter(c=>c.team===t);const top=(f,n)=>cs.filter(c=>c.o[f]!=null).sort((a,b)=>b.o[f]-a.o[f]).slice(0,n);
+    if(g.sport==='NBA'){top('points',2).forEach(c=>add(c,'points','Points'));top('rebounds',1).forEach(c=>add(c,'rebounds','Rebounds'));top('assists',1).forEach(c=>add(c,'assists','Assists'))}
+    else{cs.filter(c=>c.cat==='passing').sort((a,b)=>(b.o.passingYards||0)-(a.o.passingYards||0)).slice(0,1).forEach(c=>add(c,'passingYards','Pass yds'));
+      cs.filter(c=>c.cat==='rushing').sort((a,b)=>(b.o.rushingYards||0)-(a.o.rushingYards||0)).slice(0,1).forEach(c=>add(c,'rushingYards','Rush yds'));
+      cs.filter(c=>c.cat==='receiving').sort((a,b)=>(b.o.receivingYards||0)-(a.o.receivingYards||0)).slice(0,1).forEach(c=>add(c,'receivingYards','Rec yds'))}}
+  const out=[];
+  await Promise.all(want.map(async c=>{try{
+    const j=await getJSON(`https://site.web.api.espn.com/apis/common/v3/sports/${FEED[g.sport]}/athletes/${c.aid}/overview`);
+    const st=j.statistics||{},lab=st.labels||[],sp=(st.splits||[])[0];if(!sp)return;const v=x=>parseFloat(String(sp.stats[lab.indexOf(x)]||'').replace(/,/g,''));
+    let avg;
+    if(g.sport==='NBA')avg=v({points:'PTS',rebounds:'REB',assists:'AST'}[c.key]);
+    else{const gp=v('GP'),yd=v('YDS');avg=gp>0?yd/gp:NaN;if(!(avg>=(c.key==='passingYards'?120:25)))return}
+    if(!(avg>0))return;
+    out.push({id:c.aid+':'+c.key,aid:c.aid,name:c.name,key:c.key,label:c.label,line:Math.floor(avg)+.5,avg:r2(avg),team:c.team});
+  }catch(e){}}));
+  if(out.length){out.sort((a,b)=>a.team<b.team?-1:1);S.pre[g.eid]={...(S.pre[g.eid]||{start:g.start}),props:out};S.preDirty=true;savePre();refreshUI()}
+}
 async function fetchSum(eid,sport){
   sumAt[eid]=Date.now();
   try{const r=parseSummary(await getJSON(`${API}${FEED[sport]}/summary?event=${eid}`),sport);if(!r)return;
     const prev=S.sum[eid];if(prev&&prev.wp&&!r.wp.length)r.wp=prev.wp;S.sum[eid]=r;
+    const g=S.gmap[eid];if(g&&g.state==='in'&&!((S.pre[eid]||{}).props||[]).length)deriveProps(g);
     if(r.final){const keep={};for(const[k,v]of Object.entries(r.stats))keep[k]=Object.fromEntries(Object.entries(v).filter(([x])=>['points','rebounds','assists','passingYards','rushingYards','receivingYards'].includes(x)));S.fin[eid]={hs:r.hs,as:r.as,stats:keep,t:Date.now()};
       for(const[k,v]of Object.entries(S.fin))if(Date.now()-v.t>60*864e5)delete S.fin[k];store.set('br-fin',JSON.stringify(S.fin))}
   }catch(e){}
